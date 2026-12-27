@@ -1017,6 +1017,12 @@ impl Pausable for Block {
         // this flag. Aborting pause here propagates upward and prevents
         // a snapshot from being captured in an inconsistent state.
         if self.drain_failed.swap(false, Ordering::SeqCst) {
+            if let Err(resume_err) = self.common.resume() {
+                error!(
+                    "Failed to resume block device {} after pause drain timeout: {:?}",
+                    self.id, resume_err
+                );
+            }
             return Err(MigratableError::Pause(anyhow!(
                 "Failed to drain inflight IO for block device {} within timeout",
                 self.id

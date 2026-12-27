@@ -2699,7 +2699,24 @@ impl Pausable for Vm {
         })?;
 
         self.cpu_manager.lock().unwrap().pause()?;
-        self.device_manager.lock().unwrap().pause()?;
+        if let Err(e) = self.device_manager.lock().unwrap().pause() {
+            if let Err(resume_err) = self.cpu_manager.lock().unwrap().resume() {
+                error!(
+                    "Failed to resume vCPUs during pause rollback: {:?}",
+                    resume_err
+                );
+            }
+            #[cfg(all(feature = "kvm", target_arch = "x86_64"))]
+            if let Some(clock) = self.saved_clock.take() {
+                if let Err(clock_err) = self.vm.set_clock(&clock) {
+                    error!(
+                        "Failed to restore VM clock during pause rollback: {:?}",
+                        clock_err
+                    );
+                }
+            }
+            return Err(e);
+        }
 
         *state = new_state;
 

@@ -4808,9 +4808,21 @@ impl Aml for DeviceManager {
 
 impl Pausable for DeviceManager {
     fn pause(&mut self) -> result::Result<(), MigratableError> {
+        let mut paused_devices: Vec<Arc<Mutex<dyn Migratable>>> = Vec::new();
         for (_, device_node) in self.device_tree.lock().unwrap().iter() {
             if let Some(migratable) = &device_node.migratable {
-                migratable.lock().unwrap().pause()?;
+                if let Err(e) = migratable.lock().unwrap().pause() {
+                    for dev in paused_devices.into_iter().rev() {
+                        if let Err(resume_err) = dev.lock().unwrap().resume() {
+                            error!(
+                                "Failed to resume device during pause rollback: {:?}",
+                                resume_err
+                            );
+                        }
+                    }
+                    return Err(e);
+                }
+                paused_devices.push(Arc::clone(migratable));
             }
         }
         // On AArch64, the pause of device manager needs to trigger
@@ -4818,11 +4830,23 @@ impl Pausable for DeviceManager {
         // and ITS tables to guest RAM.
         #[cfg(target_arch = "aarch64")]
         {
-            self.get_interrupt_controller()
+            if let Err(e) = self
+                .get_interrupt_controller()
                 .unwrap()
                 .lock()
                 .unwrap()
-                .pause()?;
+                .pause()
+            {
+                for dev in paused_devices.into_iter().rev() {
+                    if let Err(resume_err) = dev.lock().unwrap().resume() {
+                        error!(
+                            "Failed to resume device during pause rollback: {:?}",
+                            resume_err
+                        );
+                    }
+                }
+                return Err(e);
+            }
         };
 
         Ok(())
